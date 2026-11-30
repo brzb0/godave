@@ -1,0 +1,22 @@
+# Binaries
+*.exe
+*.out
+
+# Build cache
+/tmp/
+
+# Test artifacts
+*.test
+*.coverprofile
+coverage.out
+
+# IDE
+.idea/
+.vscode/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Local agent notes
+AGENTS.md
