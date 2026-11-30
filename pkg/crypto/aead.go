@@ -6,6 +6,7 @@ import (
 	"crypto/subtle"
 	"errors"
 	"sync"
+	"sync/atomic"
 )
 
 var ErrSealFailed = errors.New("godave/crypto: seal failed")
@@ -26,41 +27,85 @@ type cachedAEAD struct {
 
 var aeadCache sync.Map
 
-func getGCM(key Key) (cipher.AEAD, error) {
-	if v, ok := aeadCache.Load(key); ok {
-		return v.(*cachedAEAD).gcm, nil
-	}
+func PurgeAEADCache() {
+	aeadCache.Range(func(k, v any) bool {
+		aeadCache.Delete(k)
+			return true
+		})
+	aeadCacheSize.Store(0)
+}
+
+var aeadCacheSize atomic.Int64
+
+const maxCachedAEAD = 1024
+
+var zeroKey Key
+
+func freshGCM(key Key) (cipher.Block, cipher.AEAD, error) {
 	block, err := aes.NewCipher(key[:])
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	g, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, nil, err
+	}
+	return block, g, nil
+}
+
+func getCached(key Key) (*cachedAEAD, error) {
+	if key == zeroKey {
+		block, g, err := freshGCM(key)
+		if err != nil {
+			return nil, err
+		}
+		return &cachedAEAD{block: block, gcm: g}, nil
+	}
+	if v, ok := aeadCache.Load(key); ok {
+		return v.(*cachedAEAD), nil
+	}
+	if aeadCacheSize.Load() >= maxCachedAEAD {
+		block, g, err := freshGCM(key)
+		if err != nil {
+			return nil, err
+		}
+		return &cachedAEAD{block: block, gcm: g}, nil
+	}
+	block, g, err := freshGCM(key)
 	if err != nil {
 		return nil, err
 	}
 	c := &cachedAEAD{block: block, gcm: g}
-	actual, _ := aeadCache.LoadOrStore(key, c)
-	return actual.(*cachedAEAD).gcm, nil
+	actual, loaded := aeadCache.LoadOrStore(key, c)
+	if !loaded {
+		aeadCacheSize.Add(1)
+		return c, nil
+	}
+	return actual.(*cachedAEAD), nil
+}
+
+func getGCM(key Key) (cipher.AEAD, error) {
+	c, err := getCached(key)
+	if err != nil {
+		return nil, err
+	}
+	return c.gcm, nil
 }
 
 func getBlock(key Key) (cipher.Block, error) {
-	if v, ok := aeadCache.Load(key); ok {
-		return v.(*cachedAEAD).block, nil
-	}
-	block, err := aes.NewCipher(key[:])
+	c, err := getCached(key)
 	if err != nil {
 		return nil, err
 	}
-	g, err := cipher.NewGCM(block)
-	if err != nil {
-		return nil, err
-	}
-	c := &cachedAEAD{block: block, gcm: g}
-	actual, _ := aeadCache.LoadOrStore(key, c)
-	return actual.(*cachedAEAD).block, nil
+	return c.block, nil
 }
 
+const maxOpenBytes = 2 << 20
+
 func SealAES128GCM(key Key, nonce12 [12]byte, dst, plaintext, aad []byte) []byte {
+	if key == zeroKey {
+		return nil
+	}
 	a, err := getGCM(key)
 	if err != nil {
 		return nil
@@ -76,7 +121,15 @@ func SealAES128GCM(key Key, nonce12 [12]byte, dst, plaintext, aad []byte) []byte
 	return full[:ctLen+MediaTagLen]
 }
 
+var sealPool = sync.Pool{New: func() any { b := make([]byte, 0, 2048); return &b }}
+
 func OpenAES128GCM(key Key, nonce12 [12]byte, dst, ciphertextAndTag, aad []byte) ([]byte, error) {
+	if key == zeroKey {
+		return nil, errors.New("godave/crypto: auth failed")
+	}
+	if len(ciphertextAndTag) > maxOpenBytes {
+		return nil, errors.New("godave/crypto: auth failed")
+	}
 	if len(ciphertextAndTag) < MediaTagLen {
 		return nil, errors.New("godave/crypto: auth failed")
 	}
@@ -92,14 +145,27 @@ func OpenAES128GCM(key Key, nonce12 [12]byte, dst, ciphertextAndTag, aad []byte)
 		zero(plain)
 		return nil, errors.New("godave/crypto: auth failed")
 	}
-	expected := a.Seal(nil, nonce12[:], plain, aad)
+	slot := sealPool.Get().(*[]byte)
+	expected := a.Seal((*slot)[:0], nonce12[:], plain, aad)
+	recycle := len(expected) <= 2048 && cap(expected) == cap(*slot)
 	if len(expected) != ctLen+fullTagLen {
 		zero(plain)
+		zero(expected)
+		if recycle {
+			*slot = expected[:0]
+			sealPool.Put(slot)
+		}
 		return nil, errors.New("godave/crypto: auth failed")
 	}
 	ctOK := subtle.ConstantTimeCompare(expected[:ctLen], ct)
 	tagOK := subtle.ConstantTimeCompare(expected[ctLen:ctLen+MediaTagLen], tag8)
-	if (ctOK & tagOK) != 1 {
+	ok := (ctOK & tagOK) == 1
+	zero(expected)
+	if recycle {
+		*slot = expected[:0]
+		sealPool.Put(slot)
+	}
+	if !ok {
 		zero(plain)
 		return nil, errors.New("godave/crypto: auth failed")
 	}

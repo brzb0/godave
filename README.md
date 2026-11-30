@@ -10,7 +10,7 @@ Media: AES-128-GCM with 8-byte truncated tags, per-sender ratchets from
 ## Install
 
 ```bash
-go get github.com/brzb0/godave@v0.0.0
+go get github.com/brzb0/godave
 ```
 
 ## Voice in 20 lines
@@ -21,14 +21,14 @@ alice, _ := godave.New(godave.WithGroupID("voice-123"), godave.WithUserID(109012
 _ = alice.Join(ctx)
 
 bob, _ := godave.New(godave.WithGroupID("voice-123"), godave.WithUserID(2090123456789012345))
-_ = bob.AdoptBlobAndJoin(alice.ExportJoinBlob()) // Welcome path in v0.0.0 demo
+_ = bob.AdoptBlobAndJoin(alice.ExportJoinBlob()) // Welcome path in v0.1.0 demo
 
 frame, _ := alice.ProtectVoice([]byte("opus-20ms"))
 plain, _ := bob.Unprotect(frame)
 ```
 
 Video works the same: `ProtectVideo` / `ProtectVideoWithCodec` (VP8, VP9,
-H264, H265, AV1) + `Unprotect`. See `examples/`.
+H264, H265, AV1) + `Unprotect`. See `examples/` (including `examples/official-interop` for the Discord gateway flow). HPKE (RFC 9180, DHKEM P-256) lives in `pkg/hpke` for KeyPackage/Welcome decryption; the full TreeKEM backend for official clients is `pkg/mls.DaveGroup` (use `WithGroup`, not the dev backend).
 
 ## Layout
 
@@ -41,14 +41,15 @@ H264, H265, AV1) + `Unprotect`. See `examples/`.
 - `pkg/group` — dev group + epoch + exporter + join blobs (same shape as MLS Welcome)
 - `pkg/signal` — `Transport` interface + in-memory pair (bring your own Discord gateway)
 - `pkg/gateway` — DAVE voice-gateway opcodes 0/4/11/13/21-31 + MLS suite constants
-- `pkg/identity` — snowflake BE/LE helpers + displayable codes (epoch authenticator)
-- `pkg/mls` — `Provider` interface; `pkg/mls/cisco` documents the `cisco/go-mls` mapping
+- `pkg/identity` — snowflake BE/LE helpers, P-256 keypairs, scrypt fingerprints + codes, self-signature codec
+- `pkg/mls` — `Provider` interface + length-delimited MLS blob framing; `pkg/mls/cisco` documents the `cisco/go-mls` mapping
+- `pkg/dave` — epoch transition manager (prepare/announce/ready/execute with quorum)
 
-## Spec compliance (v0.0.0)
+## Spec compliance (v0.2.0: crypto for official clients)
 
 - Media ciphersuite AES-128-GCM, 8-byte tags, 32-bit truncated ULEB128 nonces expanded to 12 bytes (`00*8 || nonce_BE`).
 - Sender base via MLS-Exporter label `"Discord Secure Frames v0"`, LE64 user ID, 16 bytes.
-- Codec handling: OPUS/VP9 fully encrypted; VP8 1/10 bytes; H264/H265/AV1 structural handling is simplified (full encrypt + start-code scan, max 10 nonce retries) — see `docs/interop.md`.
+- Codec handling: OPUS/VP9 fully encrypted; VP8 1/10 bytes; H264/H265 NAL ranges and AV1 OBU ranges with same-generation nonce retries — see `docs/interop.md`.
 - Control plane is a dev provider with the same interface as RFC 9420 (`epoch`, `exporter`, KeyPackage/Welcome-shaped blobs). Full TreeKEM wiring against Discord is the v0.1 goal.
 
 ## Docs
@@ -57,4 +58,4 @@ H264, H265, AV1) + `Unprotect`. See `examples/`.
 
 ## Status
 
-`v0.0.0` — usable GoDave-to-GoDave voice+video E2EE. See `CHANGELOG.md`.
+`v0.2.0` — usable GoDave-to-GoDave voice+video E2EE with transition manager, sliding-window replay, and epoch grace. See `CHANGELOG.md`.

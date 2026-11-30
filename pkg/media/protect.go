@@ -9,8 +9,9 @@ import (
 )
 
 var (
-	ErrAuthFailed = errors.New("godave/media: authentication failed")
-	ErrTooLarge   = errors.New("godave/media: plain frame too large")
+	ErrAuthFailed  = errors.New("godave/media: authentication failed")
+	ErrTooLarge    = errors.New("godave/media: plain frame too large")
+	ErrEncodeFailed = errors.New("godave/media: frame encode failed")
 )
 
 type RatchetProvider func(sender uint64, epoch uint64) (*ratchet.Ratchet, error)
@@ -35,11 +36,17 @@ func Protect(epoch uint64, sender uint64, plain []byte, nonce uint32, c codec.Co
 	}
 	wire, used, err := sframe.Encrypt(key, nonce, plain, c)
 	if err != nil {
-		return nil, 0, err
+		if err == ratchet.ErrTooFar || err == ratchet.ErrErased {
+			return nil, 0, err
+		}
+		return nil, 0, ErrEncodeFailed
 	}
 	return wire, used, nil
 }
 
+// Silence packets (F8 FF FE) are returned in clear per the DAVE spec so the
+// SFU can inject comfort noise. They are epoch-gated by the caller but carry
+// no authentication and are excluded from replay tracking by design.
 func Unprotect(wire []byte, sender uint64, epoch uint64, rp RatchetProvider) ([]byte, uint32, error) {
 	if len(wire) > sframe.MaxWireBytes {
 		return nil, 0, ErrAuthFailed
@@ -61,12 +68,15 @@ func Unprotect(wire []byte, sender uint64, epoch uint64, rp RatchetProvider) ([]
 		return nil, 0, err
 	}
 	gen := ratchet.GenerationOf(parsed.Nonce)
-	key, err := r.Get(gen)
+	key, err := r.Peek(gen)
 	if err != nil {
 		return nil, 0, err
 	}
 	pt, err := sframe.Decrypt(key, parsed)
 	if err != nil {
+		return nil, 0, ErrAuthFailed
+	}
+	if err := r.Confirm(gen); err != nil {
 		return nil, 0, ErrAuthFailed
 	}
 	return pt, parsed.Nonce, nil

@@ -22,6 +22,7 @@ type entry struct {
 
 type Ratchet struct {
 	mu        sync.Mutex
+	destroyed bool
 	secret    []byte
 	secretGen uint32
 	keys      map[uint32]entry
@@ -38,10 +39,16 @@ func New(baseSecret [16]byte) *Ratchet {
 func (r *Ratchet) Destroy() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	for g, e := range r.keys {
+	if r.destroyed {
+		return
+	}
+	r.destroyed = true
+	for g := range r.keys {
+		e := r.keys[g]
 		for i := range e.key {
 			e.key[i] = 0
 		}
+		r.keys[g] = e
 		delete(r.keys, g)
 	}
 	for i := range r.secret {
@@ -56,6 +63,9 @@ func (r *Ratchet) deriveKey(secret []byte) (gdcrypto.Key, error) {
 	}
 	var k gdcrypto.Key
 	copy(k[:], out)
+	for i := range out {
+		out[i] = 0
+	}
 	return k, nil
 }
 
@@ -63,9 +73,12 @@ func (r *Ratchet) stepSecret(secret []byte) ([]byte, error) {
 	return gdcrypto.DeriveSecret(secret, "secret", nil)
 }
 
-func (r *Ratchet) Get(generation uint32) (gdcrypto.Key, error) {
+func (r *Ratchet) peekConfirm(generation uint32, commit bool) (gdcrypto.Key, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.destroyed {
+		return gdcrypto.Key{}, ErrErased
+	}
 	if e, ok := r.keys[generation]; ok {
 		if time.Now().Before(e.expiresAt) {
 			return e.key, nil
@@ -87,6 +100,44 @@ func (r *Ratchet) Get(generation uint32) (gdcrypto.Key, error) {
 		}
 		r.lastSweep = now
 	}
+	if !commit {
+		secret := append([]byte(nil), r.secret...)
+		defer func() {
+			for i := range secret {
+				secret[i] = 0
+			}
+		}()
+		for g := r.secretGen; g <= generation; g++ {
+			k, err := r.deriveKey(secret)
+			if g != generation {
+				for i := range k {
+					k[i] = 0
+				}
+			}
+			if err != nil {
+				return gdcrypto.Key{}, err
+			}
+			if g == generation {
+				return k, nil
+			}
+			ns, err := r.stepSecret(secret)
+			if err != nil {
+				return gdcrypto.Key{}, err
+			}
+			for i := range secret {
+				secret[i] = 0
+			}
+			secret = ns
+		}
+		return gdcrypto.Key{}, ErrErased
+	}
+	if len(r.keys) > 64 {
+		for g := range r.keys {
+			if g+16 < r.secretGen {
+				delete(r.keys, g)
+			}
+		}
+	}
 	for r.secretGen <= generation {
 		k, err := r.deriveKey(r.secret)
 		if err != nil {
@@ -107,6 +158,19 @@ func (r *Ratchet) Get(generation uint32) (gdcrypto.Key, error) {
 		r.secretGen++
 	}
 	return gdcrypto.Key{}, ErrErased
+}
+
+func (r *Ratchet) Peek(generation uint32) (gdcrypto.Key, error) {
+	return r.peekConfirm(generation, false)
+}
+
+func (r *Ratchet) Get(generation uint32) (gdcrypto.Key, error) {
+	return r.peekConfirm(generation, true)
+}
+
+func (r *Ratchet) Confirm(generation uint32) error {
+	_, err := r.peekConfirm(generation, true)
+	return err
 }
 
 func GenerationOf(truncatedNonce uint32) uint32 { return truncatedNonce >> 24 }

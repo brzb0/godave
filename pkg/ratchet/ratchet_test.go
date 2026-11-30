@@ -31,6 +31,34 @@ func TestRatchetForward(t *testing.T) {
 	}
 }
 
+
+func TestPeekNoMutateConfirmIdempotent(t *testing.T) {
+	var b [16]byte
+	r := New(b)
+	k0, err := r.Peek(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.secretGen != 0 {
+		t.Fatal("peek must not advance")
+	}
+	if err := r.Confirm(0); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Confirm(0); err != nil {
+		t.Fatal("confirm idempotent")
+	}
+	k0b, err := r.Get(0)
+	if err != nil || k0 != k0b {
+		t.Fatal("cached")
+	}
+	r.Destroy()
+	r.Destroy()
+	if _, err := r.Get(0); err != ErrErased {
+		t.Fatalf("got %v", err)
+	}
+}
+
 func TestRatchetJumpCapped(t *testing.T) {
 	var b [16]byte
 	r := New(b)

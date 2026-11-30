@@ -27,19 +27,38 @@ func ExporterFromGroupSecret(groupSecret [32]byte) ([32]byte, error) {
 	}
 	var e [32]byte
 	copy(e[:], out)
+	for i := range out {
+		out[i] = 0
+	}
 	return e, nil
 }
 
 func AdvanceGroupSecret(prev [32]byte, nextEpoch uint64) ([32]byte, error) {
+	var fresh [32]byte
+	if _, err := rand.Read(fresh[:]); err != nil {
+		return [32]byte{}, err
+	}
 	var epochBytes [8]byte
 	binary.BigEndian.PutUint64(epochBytes[:], nextEpoch)
 	info := append([]byte("godave/dave-v1/dev-advance/v0/"), epochBytes[:]...)
-	out, err := HKDFSHA256(prev[:], nil, info, 32)
+	mix := make([]byte, 0, 64)
+	mix = append(mix, prev[:]...)
+	mix = append(mix, fresh[:]...)
+	out, err := HKDFSHA256(mix, nil, info, 32)
+	for i := range mix {
+		mix[i] = 0
+	}
+	for i := range fresh {
+		fresh[i] = 0
+	}
 	if err != nil {
 		return [32]byte{}, err
 	}
 	var n [32]byte
 	copy(n[:], out)
+	for i := range out {
+		out[i] = 0
+	}
 	return n, nil
 }
 
@@ -52,5 +71,8 @@ func SenderBaseSecret(exporterSecret []byte, userID uint64) ([16]byte, error) {
 	}
 	var b [16]byte
 	copy(b[:], out)
+	for i := range out {
+		out[i] = 0
+	}
 	return b, nil
 }

@@ -2,16 +2,18 @@ package godave
 
 import (
 	"github.com/brzb0/godave/pkg/codec"
-	"github.com/brzb0/godave/pkg/group"
+	"github.com/brzb0/godave/pkg/mls"
 	"github.com/brzb0/godave/pkg/signal"
 )
 
 type Options struct {
-	GroupID   string
-	UserID    uint64
-	Transport signal.Transport
-	Group     *group.State
+	GroupID    string
+	UserID     uint64
+	Transport  signal.Transport
+	Group      mls.Provider
 	VideoCodec codec.Codec
+
+	StrictSenders bool
 
 	OnEpoch func(epoch uint64)
 	OnPeer  func(userID uint64, joined bool)
@@ -31,8 +33,12 @@ func WithTransport(t signal.Transport) Option {
 	return func(o *Options) { o.Transport = t }
 }
 
-func WithGroup(g *group.State) Option {
+func WithGroup(g mls.Provider) Option {
 	return func(o *Options) { o.Group = g }
+}
+
+func WithStrictSenders(strict bool) Option {
+	return func(o *Options) { o.StrictSenders = strict }
 }
 
 func WithVideoCodec(c codec.Codec) Option {

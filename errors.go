@@ -18,4 +18,7 @@ var (
 	ErrNonceExhausted = errors.New("godave: nonce space exhausted, rotate required")
 	ErrInvalidCodec   = errors.New("godave: unknown codec")
 	ErrNonceMismatch  = errors.New("godave: frame nonce mismatch")
+	ErrEpochJump      = errors.New("godave: epoch jump too far, rejoin required")
+	ErrTooManySenders = errors.New("godave: too many senders for epoch")
+	ErrNotSupported   = errors.New("godave: operation not supported by group backend")
 )

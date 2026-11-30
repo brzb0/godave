@@ -11,6 +11,9 @@ var (
 	ErrTooSmall     = errors.New("godave/sframe: frame too small")
 	ErrBadMagic     = errors.New("godave/sframe: bad magic")
 	ErrBadRanges    = errors.New("godave/sframe: bad unencrypted ranges")
+	ErrSealFailed   = errors.New("godave/sframe: seal failed")
+	ErrSupplTooBig  = errors.New("godave/sframe: supplemental too large")
+	ErrTooBig       = errors.New("godave/sframe: frame too large")
 	ErrStartCode    = errors.New("godave/sframe: start code collision")
 	Magic0    byte = 0xFA
 	Magic1    byte = 0xFA
@@ -78,7 +81,8 @@ func interleave(plainCT, orig []byte, ranges []codec.Range) []byte {
 const maxRanges = 16
 
 func Encrypt(key gdcrypto.Key, nonce uint32, frame []byte, c codec.Codec) ([]byte, uint32, error) {
-	ranges := codec.UnencryptedRanges(c, frame)
+	var rangeBuf [16]codec.Range
+	ranges := codec.UnencryptedRangesInto(c, frame, rangeBuf[:0])
 	if len(ranges) > maxRanges {
 		return nil, 0, ErrBadRanges
 	}
@@ -100,7 +104,7 @@ func Encrypt(key gdcrypto.Key, nonce uint32, frame []byte, c codec.Codec) ([]byt
 		fn := gdcrypto.ExpandFullNonce(n)
 		sealed := gdcrypto.SealAES128GCM(key, fn, nil, ct, aad)
 		if sealed == nil {
-			return nil, 0, errors.New("godave/sframe: seal failed")
+			return nil, 0, ErrSealFailed
 		}
 		encLen := len(sealed) - gdcrypto.MediaTagLen
 		copy(useTag[:], sealed[encLen:])
@@ -115,8 +119,8 @@ func Encrypt(key gdcrypto.Key, nonce uint32, frame []byte, c codec.Codec) ([]byt
 			s = AppendULEB128(s, uint64(r.Length))
 		}
 		supplSize := len(s) + 1 + 2
-		if supplSize > 255 || supplSize > 64 {
-			return nil, 0, errors.New("godave/sframe: supplemental too large")
+		if supplSize > 255 {
+			return nil, 0, ErrSupplTooBig
 		}
 		if c == codec.H264 || c == codec.H265 {
 			if codec.HasStartCode(sealed[:encLen]) || codec.HasStartCode(s) {
@@ -145,7 +149,7 @@ func LooksLikeProtocolFrame(frame []byte) bool {
 
 func Parse(frame []byte) (Parsed, error) {
 	if len(frame) > MaxWireBytes {
-		return Parsed{}, ErrTooSmall
+		return Parsed{}, ErrTooBig
 	}
 	if len(frame) < 1+2+8+1 {
 		return Parsed{}, ErrTooSmall
@@ -186,15 +190,21 @@ func Parse(frame []byte) (Parsed, error) {
 			return Parsed{}, ErrBadRanges
 		}
 		rest = rest[k:]
+		if off > uint64(MaxWireBytes) || sz > uint64(MaxWireBytes) {
+			return Parsed{}, ErrBadRanges
+		}
 		if int(off) <= last {
 			return Parsed{}, ErrBadRanges
 		}
 		last = int(off)
+		if len(ranges) >= maxRanges {
+			return Parsed{}, ErrBadRanges
+		}
 		ranges = append(ranges, codec.Range{Offset: int(off), Length: int(sz)})
 	}
 	interleavedLen := supplStart
 	for _, r := range ranges {
-		if r.Offset+r.Length > interleavedLen {
+		if r.Offset < 0 || r.Length < 0 || r.Offset > interleavedLen || r.Length > interleavedLen-r.Offset {
 			return Parsed{}, ErrBadRanges
 		}
 	}
@@ -219,15 +229,27 @@ func Decrypt(key gdcrypto.Key, parsed Parsed) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	if len(parsed.Ranges) > maxRanges {
+		return nil, ErrBadRanges
+	}
 	out := make([]byte, len(parsed.Interleaved))
 	ptPos := 0
 	pos := 0
 	for _, r := range parsed.Ranges {
+		if r.Offset < pos || r.Offset > len(out) || r.Length < 0 || r.Length > len(out)-r.Offset {
+			return nil, ErrBadRanges
+		}
 		enc := r.Offset - pos
+		if enc < 0 || ptPos+enc > len(pt) {
+			return nil, ErrBadRanges
+		}
 		copy(out[pos:r.Offset], pt[ptPos:ptPos+enc])
 		ptPos += enc
 		copy(out[r.Offset:r.Offset+r.Length], parsed.Interleaved[r.Offset:r.Offset+r.Length])
 		pos = r.Offset + r.Length
+	}
+	if ptPos > len(pt) || pos > len(out) || len(pt)-ptPos != len(out)-pos {
+		return nil, ErrBadRanges
 	}
 	copy(out[pos:], pt[ptPos:])
 	return out, nil
